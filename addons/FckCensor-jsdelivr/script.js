@@ -38,6 +38,7 @@
     function log(...args) {
         console.debug("[" + ADDON_NAME + "]", ...args);
     }
+    log("file-info diagnostics build 2026-11-27-b");
 
     /* == получение метода require из webpack == */
     let appRequire = null;
@@ -107,31 +108,118 @@
     
     const di = diModule.Dt;
     const originalDiGet = di.prototype.get;
+    const FILE_INFO_HOOK = Symbol('FckCensor.getFileInfoHook');
 
-    // хук получения DI
+    // Патч прототипа класса и перехват реального DI-экземпляра — разные стадии.
+    // Ресурс мог быть создан раньше и привязать метод к себе в constructor,
+    // поэтому патч prototype сам по себе не означает, что плеер его использует.
     let hooked = false;
+    let prototypeHooked = false;
+    let diGetCalls = 0;
+    let lastLookupError = null;
+    function setInstanceHooked(source) {
+        hooked = true;
+        di.prototype.get = originalDiGet;
+        window.__fckCensorStatus = {
+            state: 'hooked',
+            reason: 'GetFileInfoResource instance intercepted (' + source + ')',
+            attempts: bootAttempts,
+            diGetCalls
+        };
+        log("Экземпляр GetFileInfoResource перехвачен через", source);
+    }
+    function tryHookGetFileInfo(candidate, source) {
+        if (hooked || !candidate || typeof candidate.getFileInfo !== 'function') return false;
+        const method = candidate.getFileInfo;
+        const isPrototype = source.includes('prototype');
+        if (method[FILE_INFO_HOOK]) {
+            if (isPrototype) prototypeHooked = true;
+            else setInstanceHooked(source + ', метод уже обёрнут на prototype');
+            return true;
+        }
+        try {
+            hookMethods(candidate, FILE_INFO_HOOK);
+            if (isPrototype) {
+                prototypeHooked = true;
+                window.__fckCensorStatus = {
+                    state: 'prototype-hooked',
+                    reason: 'Класс GetFileInfoResource пропатчен; экземпляр плеера ещё не подтверждён',
+                    attempts: bootAttempts,
+                    diGetCalls
+                };
+                log("Prototype getFileInfo пропатчен; ожидаю экземпляр DI, используемый плеером:", source);
+            } else {
+                setInstanceHooked(source);
+            }
+            return true;
+        } catch (e) {
+            console.error("[FckCensor] Не удалось установить перехват getFileInfo:", e);
+            return false;
+        }
+    }
     di.prototype.get = function(_) {
         const result = originalDiGet.apply(this, arguments);
-
         if (!hooked) {
-            let gfir = null;
-            try { gfir = this.shared?.get?.("GetFileInfoResource"); }
-            catch (e) { log("DI пока не предоставляет GetFileInfoResource:", e.message || e); }
-
-            // На актуальной версии сайта нужный метод называется getFileInfo
-            // (раньше был getLocalFileDownloadInfo), и первый попавшийся объект
-            // может быть заглушкой без методов — ждём полноценный экземпляр.
-            if (gfir && typeof gfir.getFileInfo === 'function') {
-                hooked = true;
-                di.prototype.get = originalDiGet;
-                hookMethods(gfir);
-                window.__fckCensorStatus = { state: 'hooked', reason: 'GetFileInfoResource.getFileInfo перехвачен', attempts: bootAttempts };
-                log("Перехват GetFileInfoResource.getFileInfo установлен");
+            diGetCalls++;
+            if (diGetCalls <= 5) log("Вызов DI.get после инъекции; args:", arguments[0]);
+            if (!tryHookGetFileInfo(result, 'результат DI.get')) {
+                try {
+                    const gfir = this.shared?.get?.("GetFileInfoResource");
+                    tryHookGetFileInfo(gfir, 'DI shared registry');
+                } catch (e) {
+                    const message = e?.message || String(e);
+                    if (message !== lastLookupError) {
+                        lastLookupError = message;
+                        log("DI пока не предоставляет GetFileInfoResource:", message);
+                    }
+                }
+            }
+            if (!hooked) {
+                window.__fckCensorStatus = {
+                    state: prototypeHooked ? 'prototype-hooked' : 'waiting',
+                    reason: prototypeHooked
+                        ? 'Prototype patched; actual player instance not seen yet'
+                        : 'DI hook armed; GetFileInfoResource instance not seen yet',
+                    attempts: bootAttempts,
+                    diGetCalls
+                };
+                if (diGetCalls === 1) log("DI hook активен; ожидаю экземпляр GetFileInfoResource");
             }
         }
-        
         return result;
     };
+
+    // На dom-ready сервис уже мог быть разрешён DI-контейнером. Ищем класс
+    // среди загруженных модулей и патчим prototype, но продолжаем отслеживать
+    // DI.get до обнаружения именно того экземпляра, который использует плеер.
+    function findPreloadedGetFileInfo() {
+        for (const id in appRequire.m) {
+            let source = '';
+            try { source = String(appRequire.m[id]); } catch (e) {}
+            if (!source.includes('GetFileInfoResource') && !source.includes('getFileInfo')) continue;
+            try {
+                const exports = appRequire(id);
+                const candidates = [exports, ...Object.values(exports || {})];
+                for (const candidate of candidates) {
+                    if (typeof candidate === 'function' && typeof candidate.prototype?.getFileInfo === 'function') {
+                        return { target: candidate.prototype, source: 'webpack module ' + id + ' prototype' };
+                    }
+                    if (candidate && typeof candidate.getFileInfo === 'function') {
+                        return { target: candidate, source: 'webpack module ' + id + ' export' };
+                    }
+                }
+            } catch (e) {
+                // Некоторые модули нельзя безопасно оценить отдельно.
+            }
+        }
+        return null;
+    }
+    const preloadedFileInfo = findPreloadedGetFileInfo();
+    if (preloadedFileInfo) {
+        tryHookGetFileInfo(preloadedFileInfo.target, preloadedFileInfo.source);
+    } else {
+        log("Класс getFileInfo не найден среди загруженных модулей; ожидание DI.get");
+    }
 
     let _notificationComponentsCache = null;
     function getNotificationComponents() {
@@ -275,7 +363,7 @@
         }
         // M4A/AAC-в-MP4: 'ftyp' на 4-м байте
         if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
-            return { mime: "audio/mp4", codec: "aac", container: "mp4" };
+            return { mime: "audio/mp4", codec: "aac-mp4", container: "mp4" };
         }
         // FLAC
         if (bytes[0] === 0x66 && bytes[1] === 0x4C && bytes[2] === 0x61 && bytes[3] === 0x43) {
@@ -296,7 +384,7 @@
         const blobUrl = URL.createObjectURL(blob);
 
         log("Подменный трек " + trackId + " определён как " + format.mime + " (" + Math.round(buffer.byteLength / 1024) + " КБ), blob-url создан");
-        const result = { url: blobUrl, format: format };
+        const result = { url: blobUrl, format: format, size: buffer.byteLength };
         blobUrlCache.set(trackId, result);
         return result;
     }
@@ -311,9 +399,12 @@
         if (!obj || typeof obj !== "object" || depth > 2 || seen.has(obj)) return;
         seen.add(obj);
         for (const key of Object.keys(obj)) {
+            // URLs may contain codec-like path segments such as "aac192-mp4";
+            // never recurse into url/urls fields or mutate the actual stream address.
+            if (/url/i.test(key)) continue;
             let val;
             try { val = obj[key]; } catch (e) { continue; }
-            if (typeof val === "string" && /aac|mp4a|m4a|flac|alac/i.test(val) && !/url/i.test(key)) {
+            if (typeof val === "string" && /aac|mp4a|m4a|flac|alac/i.test(val)) {
                 log("Патчу поле downloadInfo." + key + ": \"" + val + "\" -> \"" + format.codec + "\"");
                 obj[key] = format.codec;
             } else if (typeof val === "object" && val !== null) {
@@ -323,58 +414,22 @@
     }
 
     // основной код аддона, выполняется после инициализации DI
-    function hookMethods(gfir) {
-        // Актуальная версия API: getFileInfo(params, options), где params.trackId — строка,
-        // а результат имеет форму { downloadInfo: { urls: [...], url, trackId, quality, ... }, responseTime, url }.
-        // Метода isTrackDownloaded / getLocalFileDownloadInfo в этой версии больше нет —
-        // подменяем адрес прямо внутри downloadInfo, оставляя остальные поля как есть.
+    function hookMethods(gfir, hookMarker) {
         const originalGetFileInfo = gfir.getFileInfo;
-        gfir.getFileInfo = async function (params, options) {
+        if (originalGetFileInfo?.[hookMarker]) return;
+        let fileInfoCalls = 0;
+        const wrappedGetFileInfo = async function (params, options) {
             const trackId = params && params.trackId;
-            const original = await originalGetFileInfo.apply(this, arguments);
-
-            try {
-                const replacedTrack = getReplaced(trackId);
-                if (replacedTrack && replacedTrack.src !== "remote_exception") {
-                    let url = replacedTrack.url;
-                    let format = null;
-
-                    if (replacedTrack.src === "local" && !replacedTrack.url) {
-                        url = await getLocalTrackUrl(trackId);
-                    }
-
-                    // remote и assets-треки приходят без расширения/корректного Content-Type -
-                    // скачиваем, определяем реальный формат по сигнатуре байт и заворачиваем в Blob.
-                    if (url && (replacedTrack.src === "remote" || replacedTrack.src === "assets")) {
-                        const res = await toPlayableBlobUrl(trackId, url);
-                        url = res.url;
-                        format = res.format;
-                    }
-
-                    if (url && original && original.downloadInfo) {
-                        // ДО патча — полный дамп исходного downloadInfo, чтобы если и это
-                        // не заиграет, было видно реальные имена полей для следующей итерации.
-                        try {
-                            log("original.downloadInfo ДО подмены:", JSON.stringify(original.downloadInfo, (k, v) => typeof v === "function" ? undefined : v));
-                        } catch (e) {
-                            log("original.downloadInfo (не сериализуется):", original.downloadInfo);
-                        }
-
-                        log("Replacing track " + trackId + " with url " + url);
-                        original.downloadInfo.urls = [url];
-                        original.downloadInfo.url = url;
-
-                        if (format) {
-                            patchCodecFields(original.downloadInfo, format);
-                        }
-                    }
-                }
-            } catch (e) {
-                console.error("[FckCensor] Ошибка при подмене трека:", e);
+            if (fileInfoCalls < 8) {
+                log("getFileInfo вызван; trackId:", trackId ?? '(не передан)');
+                fileInfoCalls++;
             }
-
+            const original = await originalGetFileInfo.apply(this, arguments);
+            await patchFileInfoPayload(original, trackId, 'DI getFileInfo');
             return original;
         };
+        Object.defineProperty(wrappedGetFileInfo, hookMarker, { value: true });
+        gfir.getFileInfo = wrappedGetFileInfo;
     }
 
     // === хранение подменных треков ===
@@ -469,6 +524,8 @@
     /* из репозитория */
     let remoteTracks = {};
     let remoteExceptions = [];
+    let resolveRemoteTracksReady;
+    const remoteTracksReady = new Promise(resolve => { resolveRemoteTracksReady = resolve; });
 
     fetch("https://cdn.jsdelivr.net/gh/Hazzz895/FckCensorData@main/list.json")
         .then(response => response.json())
@@ -483,6 +540,7 @@
                 );
             }
             log("Tracks from remote repository:", remoteTracks);
+            resolveRemoteTracksReady();
             openDB().then(db => {
                 const tx = db.transaction("remote_exceptions", 'readonly');
                 const store = tx.objectStore("remote_exceptions");
@@ -494,6 +552,7 @@
             });
         })
         .catch(err => {
+            resolveRemoteTracksReady();
             console.error(`[${ADDON_NAME}] Ошибка при попытке получить список треков с удалённого репозитория: `, err)
         });
 
@@ -526,6 +585,104 @@
         const replacedData = getReplaced(trackId);
         return !!(replacedData && replacedData.src !== "remote_exception");
     }
+
+    function getFileInfoObject(payload) {
+        const candidates = [];
+        if (Array.isArray(payload)) candidates.push(...payload);
+        if (payload && typeof payload === 'object') {
+            if (payload.result) {
+                if (Array.isArray(payload.result)) candidates.push(...payload.result);
+                else candidates.push(payload.result, payload.result.downloadInfo);
+            }
+            candidates.push(payload.downloadInfo, payload);
+        }
+        return candidates.find(candidate => candidate && typeof candidate === 'object' && Array.isArray(candidate.urls)) || null;
+    }
+
+    async function patchFileInfoPayload(payload, fallbackTrackId, source) {
+        const info = getFileInfoObject(payload);
+        const trackId = String(info?.trackId || fallbackTrackId || '');
+        if (!info || !trackId) return false;
+        const replacedTrack = getReplaced(trackId);
+        if (!replacedTrack || replacedTrack.src === 'remote_exception') return false;
+
+        let sourceUrl = replacedTrack.url;
+        if (replacedTrack.src === 'local' && !sourceUrl) sourceUrl = await getLocalTrackUrl(trackId);
+        if (!sourceUrl) return false;
+
+        // All replacement sources are normalized to a Blob URL. The Yandex response
+        // uses encraw for encrypted server audio; a local Blob is unencrypted raw media.
+        const playable = await toPlayableBlobUrl(trackId, sourceUrl);
+        info.urls = [playable.url];
+        info.url = playable.url;
+        info.codec = playable.format.codec;
+        info.transport = 'raw';
+        delete info.key;
+        if (Object.prototype.hasOwnProperty.call(info, 'size')) info.size = playable.size;
+        patchCodecFields(info, playable.format);
+        log("Replacing track " + trackId + " via " + source + " (transport=raw, codec=" + playable.format.codec + ")");
+        return true;
+    }
+
+    function installFileInfoFetchHook() {
+        if (window.__fckCensorFetchHookInstalled) {
+            log("Fetch-hook пропущен: перехват уже установлен ранее");
+            return;
+        }
+        if (typeof window.fetch !== 'function') {
+            log("Fetch-hook не установлен: window.fetch недоступен");
+            return;
+        }
+        const originalFetch = window.fetch;
+        let seenFileInfo = 0;
+        try {
+        window.fetch = async function (input, init) {
+            const requestUrl = typeof input === 'string' ? input : (input && input.url) || String(input);
+            const response = await originalFetch.apply(this, arguments);
+            let parsedUrl;
+            try { parsedUrl = new URL(requestUrl, window.location.href); } catch (e) { return response; }
+            if (!/(?:^|\/)(?:get-)?file-info\/?$/i.test(parsedUrl.pathname) || !response.ok) return response;
+
+            let payload;
+            try { payload = await response.clone().json(); }
+            catch (e) {
+                console.error("[FckCensor] Не удалось прочитать JSON file-info:", e);
+                return response;
+            }
+            const queryTrackId = parsedUrl.searchParams.get('trackId');
+            if (seenFileInfo < 8) {
+                log("Получен file-info fetch; trackId:", getFileInfoObject(payload)?.trackId || queryTrackId || '(не найден)');
+                seenFileInfo++;
+            }
+            await Promise.race([remoteTracksReady, new Promise(resolve => setTimeout(resolve, 1500))]);
+            let changed = false;
+            try { changed = await patchFileInfoPayload(payload, queryTrackId, 'fetch response'); }
+            catch (e) { console.error("[FckCensor] Ошибка подмены file-info response:", e); }
+            if (!changed) return response;
+
+            const headers = new Headers(response.headers);
+            headers.delete('content-length');
+            headers.delete('content-encoding');
+            headers.delete('transfer-encoding');
+            headers.set('content-type', 'application/json; charset=utf-8');
+            return new Response(JSON.stringify(payload), {
+                status: response.status,
+                statusText: response.statusText,
+                headers
+            });
+        };
+        if (window.fetch === originalFetch) {
+            log("Fetch-hook не установлен: присваивание window.fetch не сработало");
+            return;
+        }
+        window.__fckCensorFetchHookInstalled = true;
+        log("Fetch-hook file-info установлен");
+        } catch (error) {
+            log("Fetch-hook не установлен из-за ошибки:", error?.message || error);
+        }
+    }
+
+    installFileInfoFetchHook();
 
     // апи для отправки заблюренных треков
     const api = {
@@ -938,8 +1095,19 @@
     })
 
     addReplacedMarks();
-    window.__fckCensorStatus = { state: 'running', reason: 'bootstrap завершён, ожидание DI вызова', attempts: bootAttempts };
-    console.log("[FckCensor] успешно запущен после загрузки страницы");
+    if (!hooked) {
+        window.__fckCensorStatus = {
+            state: prototypeHooked ? 'prototype-hooked' : 'waiting',
+            reason: prototypeHooked
+                ? 'Prototype patched; actual player instance not seen yet'
+                : 'Bootstrap complete; waiting for GetFileInfoResource instance',
+            attempts: bootAttempts,
+            diGetCalls
+        };
+        console.log(prototypeHooked
+            ? "[FckCensor] prototype getFileInfo пропатчен; экземпляр плеера пока не подтверждён"
+            : "[FckCensor] bootstrap завершён; ожидание DI-экземпляра");
+    }
     }
     boot();
 })();

@@ -226,11 +226,9 @@ function createMainWindow() {
     autoHideMenuBar: true,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 14, y: 10 } } : {}),
-    ...(process.platform === 'win32'
-      ? { titleBarOverlay: { color: 'rgba(0, 0, 0, 0)', symbolColor: '#111111', height: 40 } }
-      : process.platform === 'linux'
-        ? { titleBarOverlay: { color: '#000000', symbolColor: '#ffffff', height: 32 } }
-        : {}),
+    ...(process.platform === 'linux'
+      ? { titleBarOverlay: { color: '#000000', symbolColor: '#ffffff', height: 32 } }
+      : {}),
     title: 'Яндекс Музыка',
     backgroundColor: '#000000',
     icon: APP_ICON_PATH,
@@ -257,6 +255,16 @@ function createMainWindow() {
   mainWindow.on('close', () => {
     if (mainWindow && !mainWindow.isDestroyed()) store.set('windowBounds', mainWindow.getBounds());
   });
+  const sendCaptionState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('tunerift:window:state', {
+      maximized: mainWindow.isMaximized(),
+      fullscreen: mainWindow.isFullScreen()
+    });
+  };
+  for (const eventName of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
+    mainWindow.on(eventName, sendCaptionState);
+  }
 
   mainWindow.loadURL('https://music.yandex.ru');
   mainWindow.on('page-title-updated', (event) => {
@@ -383,6 +391,29 @@ async function loadUnpackedExtensions() {
 }
 
 // --- IPC: настройки аддонов ---
+function getCaptionControlWindow(event) {
+  const candidate = BrowserWindow.fromWebContents(event.sender);
+  return candidate && candidate === mainWindow && !candidate.isDestroyed() ? candidate : null;
+}
+
+ipcMain.on('tunerift:window:minimize', (event) => {
+  getCaptionControlWindow(event)?.minimize();
+});
+ipcMain.on('tunerift:window:close', (event) => {
+  getCaptionControlWindow(event)?.close();
+});
+ipcMain.handle('tunerift:window:get-state', (event) => {
+  const window = getCaptionControlWindow(event);
+  return { maximized: Boolean(window?.isMaximized()), fullscreen: Boolean(window?.isFullScreen()) };
+});
+ipcMain.handle('tunerift:window:toggle-maximize', (event) => {
+  const window = getCaptionControlWindow(event);
+  if (!window || window.isFullScreen()) return { maximized: Boolean(window?.isMaximized()), fullscreen: Boolean(window?.isFullScreen()) };
+  if (window.isMaximized()) window.unmaximize();
+  else window.maximize();
+  return { maximized: window.isMaximized(), fullscreen: window.isFullScreen() };
+});
+
 ipcMain.handle('addons:list', () => getAddonManifests(ADDON_DIR, store.get('addons')));
 ipcMain.handle('addons:toggle', (e, id, enabled) => {
   const addons = { ...store.get('addons') };

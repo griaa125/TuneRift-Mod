@@ -41,6 +41,103 @@ try {
   // Не перезаписываем API, если его уже заняла страница.
 }
 
+function installWindowsCaptionControls() {
+  if (process.platform !== 'win32' || !document.documentElement
+      || document.getElementById('tunerift-caption-buttons')) return;
+
+  const style = document.createElement('style');
+  style.id = 'tunerift-caption-style';
+  style.textContent = [
+    '#tunerift-caption-drag{position:fixed;top:0;left:0;right:138px;height:32px;z-index:2147483646;-webkit-app-region:drag;background:transparent;}',
+    '#tunerift-caption-buttons{position:fixed;top:0;right:0;z-index:2147483647;display:flex;height:32px;-webkit-app-region:no-drag;user-select:none;}',
+    '#tunerift-caption-buttons button{box-sizing:border-box;display:flex;align-items:center;justify-content:center;width:46px;height:32px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:#1b1b1b;cursor:default;-webkit-app-region:no-drag;font-family:"Segoe UI",sans-serif;}',
+    '#tunerift-caption-buttons button:hover{background:rgba(0,0,0,.08);}',
+    '#tunerift-caption-buttons button:active{background:rgba(0,0,0,.14);}',
+    '#tunerift-caption-buttons button.close:hover{background:#c42b1c;color:#fff;}',
+    '#tunerift-caption-buttons button.close:active{background:#a91f14;color:#fff;}',
+    '#tunerift-caption-buttons button:focus{outline:none;}',
+    '#tunerift-caption-buttons button:focus-visible{outline:1px solid currentColor;outline-offset:-3px;}',
+    '#tunerift-caption-buttons svg{width:10px;height:10px;display:block;overflow:visible;}',
+    '@media(prefers-color-scheme:dark){#tunerift-caption-buttons button{color:#f3f3f3;}#tunerift-caption-buttons button:hover{background:rgba(255,255,255,.12);}#tunerift-caption-buttons button:active{background:rgba(255,255,255,.18);}#tunerift-caption-buttons button.close:hover,#tunerift-caption-buttons button.close:active{background:#c42b1c;color:#fff;}}'
+  ].join('');
+  document.documentElement.appendChild(style);
+
+  const drag = document.createElement('div');
+  drag.id = 'tunerift-caption-drag';
+  drag.setAttribute('aria-hidden', 'true');
+  document.documentElement.appendChild(drag);
+
+  const controls = document.createElement('div');
+  controls.id = 'tunerift-caption-buttons';
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', 'Управление окном');
+  const icons = {
+    minimize: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5.5h8" fill="none" stroke="currentColor" stroke-width="1"/></svg>',
+    maximize: '<svg viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1"/></svg>',
+    restore: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5h5.5v5.5M7 3.5H1.5V9H7V3.5Z" fill="none" stroke="currentColor" stroke-width="1"/></svg>',
+    close: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="m1.5 1.5 7 7m0-7-7 7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>'
+  };
+  const maximizeButton = document.createElement('button');
+  maximizeButton.type = 'button';
+  maximizeButton.className = 'maximize';
+  maximizeButton.setAttribute('aria-label', 'Развернуть');
+  maximizeButton.title = 'Развернуть';
+
+  const renderState = (state) => {
+    const maximized = Boolean(state && state.maximized);
+    maximizeButton.innerHTML = maximized ? icons.restore : icons.maximize;
+    maximizeButton.setAttribute('aria-label', maximized ? 'Восстановить' : 'Развернуть');
+    maximizeButton.title = maximized ? 'Восстановить' : 'Развернуть';
+    const hidden = Boolean(state && state.fullscreen);
+    controls.style.display = hidden ? 'none' : 'flex';
+    drag.style.display = hidden ? 'none' : 'block';
+  };
+  const makeButton = (name, label, icon, action) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = name;
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.innerHTML = icon;
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      Promise.resolve(action()).catch((error) => console.warn('[TuneRift] window control failed:', error));
+    });
+    return button;
+  };
+
+  controls.appendChild(makeButton('minimize', 'Свернуть', icons.minimize,
+    () => ipcRenderer.send('tunerift:window:minimize')));
+  maximizeButton.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    ipcRenderer.invoke('tunerift:window:toggle-maximize')
+      .then(renderState)
+      .catch((error) => console.warn('[TuneRift] maximize failed:', error));
+  });
+  controls.appendChild(maximizeButton);
+  controls.appendChild(makeButton('close', 'Закрыть', icons.close,
+    () => ipcRenderer.send('tunerift:window:close')));
+  document.documentElement.appendChild(controls);
+
+  drag.addEventListener('dblclick', () => {
+    ipcRenderer.invoke('tunerift:window:toggle-maximize').then(renderState)
+      .catch((error) => console.warn('[TuneRift] maximize failed:', error));
+  });
+  ipcRenderer.on('tunerift:window:state', (_event, state) => renderState(state));
+  ipcRenderer.invoke('tunerift:window:get-state').then(renderState)
+    .catch((error) => console.warn('[TuneRift] window state failed:', error));
+}
+
+if (process.platform === 'win32') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', installWindowsCaptionControls, { once: true });
+  } else {
+    installWindowsCaptionControls();
+  }
+}
+
 let latestYnisonTiming = null;
 let latestNowPlaying = null;
 

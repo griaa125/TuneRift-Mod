@@ -217,16 +217,19 @@ npm run build
 
 Результат сборки появляется в папке `dist/`. Для публикации на GitHub Releases используются готовые установочные файлы, а не папка `dist` целиком.
 
-В проекте настроены брендирование приложения, собственные иконки и название продукта **«Яндекс Музыка»**. Поддерживаются подготовленные сборки для macOS Universal и Linux x64 AppImage.
+В проекте настроены брендирование приложения, собственные иконки и название продукта **«Яндекс Музыка»**. Версия обновлённой конфигурации — **1.1.3**. Поддерживаются Windows x64 (NSIS), Linux x64 (AppImage) и macOS (DMG и ZIP).
 
 Примерные команды для платформенной сборки:
 
 ```bash
-# macOS Universal
-npm run build -- --mac --universal
+# Windows NSIS
+npm run build:win
 
 # Linux x64 AppImage
-npm run build -- --linux AppImage
+npm run build:linux
+
+# macOS DMG + ZIP
+npm run build:mac
 ```
 
 Конкретный набор доступных целей определяется платформой, установленной версией Electron Builder и конфигурацией `package.json`.
@@ -237,7 +240,18 @@ npm run build -- --linux AppImage
 
 [github.com/griaa125/TuneRift-Mod](https://github.com/griaa125/TuneRift-Mod)
 
-Готовые установщики следует добавлять в GitHub Release как Assets. Для macOS используется файл формата `.dmg`, для Linux — `.AppImage`. Папки `node_modules/` и `dist/` не должны добавляться в исходный репозиторий.
+Готовые установщики следует добавлять в GitHub Release как Assets. В репозитории есть workflow `.github/workflows/release.yml`: при отправке тега вида `v1.1.3` он собирает Windows NSIS, Linux AppImage и macOS DMG/ZIP на нативных runner-ах GitHub и прикрепляет к одному релизу также файлы метаданных автообновления (`latest.yml`, `latest-linux.yml`, `latest-mac.yml`). Папки `node_modules/` и `dist/` не должны добавляться в исходный репозиторий.
+
+Для публикации новой версии:
+
+```bash
+git add .
+git commit -m "Release 1.1.3"
+git tag v1.1.3
+git push origin main --tags
+```
+
+`electron-updater` уже подключён в `src/main.js`. Установленная версия проверяет GitHub Releases через конфигурацию `publish` в `package.json`. Для Linux используется именно AppImage, поскольку он поддерживает встроенное обновление без системного пакетного менеджера. Для macOS автоматическое обновление требует подписанного приложения; без Apple Developer-сертификата сборка запустится, но автообновление macOS может быть заблокировано проверкой подписи.
 
 ## Известные ограничения
 
