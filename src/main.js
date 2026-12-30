@@ -511,37 +511,36 @@ function applyDockIcon() {
 app.whenReady().then(async () => {
   applyDockIcon();
 
-  // Точечно расширяем CSP вместо того, чтобы сносить его целиком — это и
-  // безопаснее, и не ломает логику самого сайта (например, вход по Face ID/
-  // Touch ID использует WebAuthn, который может зависеть от исходного CSP —
-  // полное удаление заголовка приводило к зависанию экрана входа).
-  // Добавляем только домены, которые реально нужны сторонним аддонам для
-  // сетевых запросов (cdn.jsdelivr.net, raw.githubusercontent.com — под
-  // GitHub-хостинг данных для аддонов вроде FckCensor). Если тебе нужен ещё
-  // какой-то домен для другого аддона — просто добавь его в этот список.
-  const EXTRA_CONNECT_SRC_DOMAINS = [
-    'https://cdn.jsdelivr.net',
-    'https://raw.githubusercontent.com',
-    'https://api.github.com',
-    'https://lrclib.net',
-    'http://localhost:2007'
-  ];
+  // Пользовательские аддоны могут обращаться к разным API/CDN. Снимаем
+  // ограничение только для сетевых соединений (connect-src), сохраняя CSP
+  // сайта для script-src, style-src, frame-src и остальных типов ресурсов.
+  // Это компромисс для модифицируемого клиента: доверяйте только аддонам,
+  // которые сами установили.
+  const OPEN_CONNECT_SRC = "'self' * http: https: ws: wss: data: blob:";
 
   const ymSession = session.fromPartition('persist:ymelectron');
   ymSession.webRequest.onHeadersReceived((details, callback) => {
     const headers = { ...details.responseHeaders };
-    const cspKey = Object.keys(headers).find(k => k.toLowerCase() === 'content-security-policy');
+    const cspKeys = Object.keys(headers).filter(k => k.toLowerCase() === 'content-security-policy');
 
-    if (cspKey) {
-      let csp = headers[cspKey][0];
-      if (csp.includes('connect-src')) {
-        // Вставляем наши домены сразу после "connect-src"
-        csp = csp.replace(/connect-src/, 'connect-src ' + EXTRA_CONNECT_SRC_DOMAINS.join(' '));
-      } else {
-        // На случай если connect-src в политике вообще отсутствует
-        csp += "; connect-src 'self' " + EXTRA_CONNECT_SRC_DOMAINS.join(' ');
+    if (cspKeys.length) {
+      // Все CSP-политики применяются одновременно; обрабатываем все ключи
+      // (включая варианты регистра) и все значения заголовков.
+      for (const cspKey of cspKeys) {
+        const policies = Array.isArray(headers[cspKey]) ? headers[cspKey] : [headers[cspKey]];
+        headers[cspKey] = policies.map(policy => {
+          let hasConnectSrc = false;
+          const directives = String(policy).split(';').map(directive => {
+            if (/^\s*connect-src(?:\s|$)/i.test(directive)) {
+              hasConnectSrc = true;
+              return ` connect-src ${OPEN_CONNECT_SRC}`;
+            }
+            return directive;
+          });
+          if (!hasConnectSrc) directives.push(` connect-src ${OPEN_CONNECT_SRC}`);
+          return directives.join(';');
+        });
       }
-      headers[cspKey] = [csp];
     }
 
     callback({ responseHeaders: headers });

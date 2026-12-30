@@ -883,7 +883,8 @@
             mutation.addedNodes.forEach(node => {
                 if (!(node instanceof HTMLElement)) return;
                 // появилось ли контекстное меню трека?
-                const trackMenu = node?.querySelector("[data-test-id='TRACK_CONTEXT_MENU']:not(:has([data-test-id='CONTEXT_MENU_REPLACE_BUTTON']))");
+                const trackMenuSelector = "[data-test-id='TRACK_CONTEXT_MENU']:not(:has([data-test-id='CONTEXT_MENU_REPLACE_BUTTON']))";
+                const trackMenu = node.matches(trackMenuSelector) ? node : node.querySelector(trackMenuSelector);
                 if (trackMenu) {
                     const button = (trackMenu.parentElement?.ariaLabelledByElements || trackMenu.ariaLabelledByElements)?.[0];
                     if (button) {
@@ -1034,7 +1035,11 @@
     }
 
     function addReplacedMarks(node = document.body) {
-        const trackContainers = node.querySelectorAll('[class*="CommonTrack_root__"], [data-intersection-property-id*="track_"]')
+        const trackSelector = '[class*="CommonTrack_root__"], [data-intersection-property-id*="track_"]';
+        const trackContainers = [
+            ...(node.matches?.(trackSelector) ? [node] : []),
+            ...node.querySelectorAll(trackSelector)
+        ];
         trackContainers.forEach(ctr => {
             const trackId = getTrackIdFromNode(ctr);
             if (trackId) {
@@ -1052,7 +1057,11 @@
 
     function updatePlayerbarReplacedMark(node = document.body) {
         try {
-            const playerContainers = node.querySelectorAll('[class*="PlayerBarDesktopWithBackgroundProgressBar_player__"], [data-test-id="PLAYERBAR_DESKTOP"], [data-test-id="FULLSCREEN_PLAYER_FULLSCREEN_CONTENT"]');
+            const playerSelector = '[class*="PlayerBarDesktopWithBackgroundProgressBar_player__"], [data-test-id="PLAYERBAR_DESKTOP"], [data-test-id="FULLSCREEN_PLAYER_FULLSCREEN_CONTENT"]';
+            const playerContainers = [
+                ...(node.matches?.(playerSelector) ? [node] : []),
+                ...node.querySelectorAll(playerSelector)
+            ];
             if (playerContainers.length == 0) return;
             const entity = pulsesyncApi.getCurrentTrack();
             const replaced = isReplaced(entity?.id);
